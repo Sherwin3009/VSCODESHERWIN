@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import time
 import pdfplumber
 from typing import Optional, Tuple
@@ -60,13 +61,18 @@ def _build_system_prompt(vendor_hint: Optional[str] = None) -> str:
         "7. PRODUCT LIST: Extract ONLY real item codes and their exact per-consignee quantities from "
         "that consignee's delivery table (NEVER include years like '2026-2027', PO numbers, or S.No as quantities).\n"
         "8. CONSIGNEE ADDRESS (Universal Indian Address Hierarchy):\n"
-        "   - `consigneename`: Extract the recipient company, warehouse, or institution name if present. "
-        "Strip generic ELCOT/bank branch prefixes (e.g., 'BRANCH MANAGER-...-Branch') and set `consigneename` to '' in those cases.\n"
-        "   - `conaddress1`: Most specific details — Building/Flat/House/Door/Plot/S.F. No. + Street/Road "
-        "(or Institution/Campus name if no door/plot number exists).\n"
-        "   - `conaddress2`: Broader locality — Area, Nagar, Colony, Village, Post, Landmark, or Neighborhood.\n"
-        "   - `conaddress3`: City/Town (+ District/State if needed) with PIN code attached (e.g., 'Trichy - 620021', 'Chennai - 600 040.').\n"
-        "   - Do NOT force 3 parts: if an address only has 2 meaningful components, leave the unused field as '' instead of inventing or duplicating data.\n"
+        "   - `consigneename`: Extract the top recipient/branch/company name if printed above the street address "
+        "(e.g., 'BRANCH MANAGER-CHENNAI CC BANK-Arumbakkam-Branch'), and do NOT repeat it in `conaddress1`. "
+        "Keep ONLY the recipient/designation/branch name in `consigneename` (e.g., 'O/o The Member (Technical)'). "
+        "NEVER include Building, Floor, Block, Wing, Tower, or Campus names—put those in `conaddress1`. "
+        "Leave as '' if the address starts directly with a door/street/plot number (e.g., 'No. 69, Anna Salai') or a lab/department/hospital unit.\n"
+        "   - `condepartment`: Extract any Lab, Department, Wing, Section, Hospital, College, or Government Office/Institution unit "
+        "(e.g., 'C&DST Lab (TB), Central laboratory, Government hospital of thoracic medicine'). Otherwise set to ''.\n"
+        "   - `conaddress1`: Most specific physical location after removing any prefix or `condepartment` — Building/Flat/House/Door/Plot/S.F. No. + Street/Road "
+        "(or Campus/Locality name if no door/plot number exists, e.g., 'Tambaram sanatorium').\n"
+        "   - `conaddress2`: Broader locality — Area, Nagar, Colony, Village, Post, Landmark, Neighborhood, or short city-zone if printed (e.g., 'Guindy', 'Chennai-47').\n"
+        "   - `conaddress3`: City/Town (+ District/State if needed) with PIN code attached (e.g., 'Trichy - 620021', 'Chennai - 600 040.', 'Chennai - 600 047.').\n"
+        "   - Do NOT force 3 parts: if an address only has 2 meaningful components, leave the unused field as '' instead of inventing data.\n"
         "   - `condistrict`: '<District>, <State> -' (use the actual District, not just the town—e.g., 'Chennai, Tamil Nadu -', 'Thanjavur, Tamil Nadu -').\n"
         "   - `contaluk`: Extract Taluk if explicitly printed (e.g., 'Musiri'), otherwise ''.\n"
         "9. Leave `maincategory`, `subcategory`, `salesperson`, and `popdf` as null unless explicitly printed.\n"
@@ -75,6 +81,51 @@ def _build_system_prompt(vendor_hint: Optional[str] = None) -> str:
     if vendor_hint:
         prompt += f"\n\nIMPORTANT VENDOR MEMORY (apply these past human corrections):\n{vendor_hint}"
     return prompt
+
+
+def _clean_consignee_fields(data: dict) -> dict:
+    street_prefix_re = re.compile(
+        r"^(?:no\.|no\b|plot\b|flat\b|door\b|s\.?f\.?(?:\s|no)|shop\b|building\b|floor\b|\d+[\s,/\-])",
+        re.I,
+    )
+    loc_re = re.compile(
+        r"\b(building|floor|campus|block|tower|complex|wing|room|hall|annex|road|street|salai|nagar|plot|flat|no\.?)\b",
+        re.I,
+    )
+    for entry in data.get("jrctally", []):
+        cname = " ".join(str(entry.get("consigneename") or "").split()).strip(" ,-")
+        caddr1 = str(entry.get("conaddress1") or "").strip()
+        if cname:
+            # Anti-leakage: move street/door/plot markers back to conaddress1 (protects numbered companies like '3M India')
+            if street_prefix_re.match(cname):
+                entry["conaddress1"] = (
+                    f"{cname}, {caddr1}"
+                    if caddr1 and not caddr1.lower().startswith(cname.lower())
+                    else (caddr1 or cname)
+                )
+                cname = ""
+            # Anti-duplication: strip consigneename if repeated at the start of conaddress1
+            elif caddr1.lower().startswith(cname.lower()):
+                entry["conaddress1"] = caddr1[len(cname):].lstrip(" ,-\n")
+
+        # Smart comma-split: move Building/Floor/Campus/Block parts out of consigneename into conaddress1
+        if cname and "," in cname:
+            parts = [p.strip() for p in cname.split(",") if p.strip()]
+            cut_idx = next((i for i, p in enumerate(parts) if i > 0 and loc_re.search(p)), None)
+            if cut_idx is not None:
+                cname = ", ".join(parts[:cut_idx])
+                moved = ", ".join(parts[cut_idx:])
+                caddr1 = str(entry.get("conaddress1") or "").strip()
+                caddr1 = (
+                    f"{moved}, {caddr1}"
+                    if caddr1 and not caddr1.lower().startswith(moved.lower())
+                    else (caddr1 or moved)
+                )
+                entry["conaddress1"] = caddr1
+
+        entry["consigneename"] = cname
+    return data
+
 
 def _extract_with_groq(raw_text: str, system_prompt: str) -> Tuple[Optional[dict], Optional[str]]:
     client = Groq(api_key=GROQ_API_KEY, timeout=30.0)
@@ -90,7 +141,7 @@ def _extract_with_groq(raw_text: str, system_prompt: str) -> Tuple[Optional[dict
     content = response.choices[0].message.content
     parsed = JRCTallyOutput.model_validate_json(content)
     validation_error = validate_po_data(parsed)
-    return parsed.model_dump(), validation_error
+    return _clean_consignee_fields(parsed.model_dump()), validation_error
 
 
 def _extract_with_gemini(raw_text: str, system_prompt: str) -> Tuple[Optional[dict], Optional[str]]:
@@ -106,7 +157,7 @@ def _extract_with_gemini(raw_text: str, system_prompt: str) -> Tuple[Optional[di
     )
     parsed = JRCTallyOutput.model_validate_json(response.text)
     validation_error = validate_po_data(parsed)
-    return parsed.model_dump(), validation_error
+    return _clean_consignee_fields(parsed.model_dump()), validation_error
 
 
 def extract_po_with_gemini(

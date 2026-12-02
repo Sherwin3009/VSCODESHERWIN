@@ -11,6 +11,7 @@ export default function App() {
 
   // HITL Modal State
   const [selectedId, setSelectedId] = useState(null);
+  const [pdfVersion, setPdfVersion] = useState("");
   const [jsonText, setJsonText] = useState("");
   const [modalError, setModalError] = useState("");
 
@@ -77,6 +78,7 @@ export default function App() {
     };
 
     setSelectedId(poId);
+    setPdfVersion(`${d.email_id || ""}-${Date.now()}`);
     setJsonText(JSON.stringify(editablePayload, null, 2));
   };
 
@@ -172,14 +174,22 @@ export default function App() {
       {/* HITL JSON Review Modal */}
       {selectedId && (
         <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-          <div style={{ background: "#fff", padding: 20, borderRadius: 8, width: 650, maxHeight: "90vh", overflowY: "auto" }}>
+          <div style={{ background: "#fff", padding: 20, borderRadius: 8, width: "92vw", maxWidth: 1150, maxHeight: "90vh", overflowY: "auto" }}>
             <h3>Review & Approve PO #{selectedId} (Saves to VendorMemory)</h3>
-            <textarea
-              rows={20}
-              value={jsonText}
-              onChange={(e) => setJsonText(e.target.value)}
-              style={{ width: "100%", fontFamily: "monospace", fontSize: 13, padding: 8, boxSizing: "border-box" }}
-            />
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+              <iframe
+                key={`${selectedId}-${pdfVersion}`}
+                src={`${API}/pos/${selectedId}/pdf?v=${encodeURIComponent(pdfVersion)}`}
+                title="PO PDF Preview"
+                style={{ width: "100%", height: 500, border: "1px solid #ddd", borderRadius: 6 }}
+              />
+              <textarea
+                rows={20}
+                value={jsonText}
+                onChange={(e) => setJsonText(e.target.value)}
+                style={{ width: "100%", height: 500, fontFamily: "monospace", fontSize: 13, padding: 8, boxSizing: "border-box" }}
+              />
+            </div>
             {modalError && <pre style={{ color: "#dc2626", fontSize: 12, whiteSpace: "pre-wrap" }}>{modalError}</pre>}
             <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 12 }}>
               <button onClick={() => setSelectedId(null)} style={{ padding: "6px 14px" }}>Cancel</button>

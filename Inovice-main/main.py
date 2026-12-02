@@ -4,6 +4,7 @@ import uuid
 from typing import List, Optional
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException  # <-- NEW
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 
 from database import SessionLocal, EmailTracking, POTracking, VendorMemory  # <-- NEW
 from schemas import ExtractedPO  # <-- NEW
@@ -53,6 +54,25 @@ def get_po_detail(po_id: int):
         db.close()
 
 
+@app.get("/pos/{po_id}/pdf")
+def get_po_pdf(po_id: int):
+    db = SessionLocal()
+    try:
+        po = db.query(POTracking).filter_by(id=po_id).first()
+        if not po or not po.file_path or not os.path.exists(po.file_path):
+            raise HTTPException(status_code=404, detail="PDF not found")
+        return FileResponse(
+            po.file_path,
+            media_type="application/pdf",
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+                "Pragma": "no-cache",
+                "Expires": "0",
+            },
+        )
+    finally:
+        db.close()
+  
 @app.post("/ingest")
 async def ingest_pos(
     files: List[UploadFile] = File(...),
