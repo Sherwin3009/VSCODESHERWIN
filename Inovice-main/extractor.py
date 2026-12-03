@@ -89,7 +89,10 @@ def _clean_consignee_fields(data: dict) -> dict:
         re.I,
     )
     loc_re = re.compile(
-        r"\b(building|floor|campus|block|tower|complex|wing|room|hall|annex|road|street|salai|nagar|plot|flat|no\.?)\b",
+        r"\b(?:building|floor|campus|block|tower|complex|wing|room|hall|annex|"
+        r"road|street|salai|nagar|plot|flat|main|cross|lane|colony|layout|"
+        r"enclave|phase|sector|industrial\s+estate)\b|"
+        r"\b(?:door\s+)?no\.(?=\s|\d|$)|\b(?:door\s+)?no\s+\d+",
         re.I,
     )
     for entry in data.get("jrctally", []):
@@ -108,7 +111,7 @@ def _clean_consignee_fields(data: dict) -> dict:
             elif caddr1.lower().startswith(cname.lower()):
                 entry["conaddress1"] = caddr1[len(cname):].lstrip(" ,-\n")
 
-        # Smart comma-split: move Building/Floor/Campus/Block parts out of consigneename into conaddress1
+        # Smart comma-split: move Building/Floor/Campus/Block/locality parts out of consigneename into conaddress1
         if cname and "," in cname:
             parts = [p.strip() for p in cname.split(",") if p.strip()]
             cut_idx = next((i for i, p in enumerate(parts) if i > 0 and loc_re.search(p)), None)
